@@ -7,6 +7,7 @@ mod cmd;
 mod command;
 mod config;
 mod creation_time;
+mod forge;
 mod frozen_config;
 mod git;
 mod github;
