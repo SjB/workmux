@@ -1,12 +1,12 @@
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::config::MuxMode;
-use crate::multiplexer::{Multiplexer, util};
+use crate::multiplexer::{util, Multiplexer};
 use crate::state::StateStore;
 use crate::util::canon_or_self;
-use crate::{config, git, github, spinner};
+use crate::{config, forge, git, github, spinner};
 
 use super::types::{AgentStatusSummary, WorktreeInfo};
 
@@ -114,8 +114,12 @@ pub fn list_in(
 
     // Batch fetch all PRs if requested (single API call)
     let pr_map = if fetch_pr_status {
+        let repo_root = main_worktree_path
+            .as_deref()
+            .or(repo)
+            .unwrap_or_else(|| std::path::Path::new("."));
         spinner::with_spinner("Fetching PR status", || {
-            Ok(github::list_prs().unwrap_or_default())
+            forge::list_prs(repo_root).or_else(|_| Ok(github::list_prs().unwrap_or_default()))
         })?
     } else {
         std::collections::HashMap::new()

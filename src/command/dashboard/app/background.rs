@@ -162,7 +162,7 @@ impl App {
                             else {
                                 break;
                             };
-                            match crate::github::list_branch_summaries(&repo_root, &branches) {
+                            match crate::forge::list_branch_summaries(&repo_root, &branches) {
                                 Ok(summaries) => {
                                     let _ = tx.send(AppEvent::GithubStatus(repo_root, summaries));
                                 }
