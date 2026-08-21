@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use anyhow::Result;
 use tracing::debug;
 
-use crate::github::{BranchSummary, PrSummary};
+use crate::github::{BranchSummary, PrDetails, PrSummary};
 
 /// Supported forge backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +132,14 @@ fn probe_gitea(host: &str) -> bool {
                 _ => false,
             }
         }
+    }
+}
+
+/// Fetch PR details for a specific PR number, auto-detecting the forge.
+pub fn get_pr_details(repo_root: &Path, pr_number: u32) -> Result<PrDetails> {
+    match detect_forge(repo_root) {
+        ForgeKind::GitHub => crate::github::get_pr_details_in(Some(repo_root), pr_number),
+        ForgeKind::Gitea => gitea::get_pr_details(repo_root, pr_number),
     }
 }
 

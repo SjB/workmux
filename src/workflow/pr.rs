@@ -3,12 +3,11 @@
 //! This module extracts domain logic for resolving pull requests and fork branches
 //! from the command layer, making it reusable and testable.
 
-use crate::{git, github, spinner};
+use crate::{forge, git, github, spinner};
 use anyhow::{Context, Result, anyhow};
 use std::str::FromStr;
 
-const PR_URL_PREFIX: &str = "https://";
-const PR_REFERENCE_ERROR: &str = "expected a pull request number or a full GitHub pull request URL, including GitHub Enterprise, like https://github.example.com/owner/repo/pull/123";
+const PR_REFERENCE_ERROR: &str = "expected a pull request number or a pull request URL like https://github.com/owner/repo/pull/123 or https://gitea.example.com/owner/repo/pulls/123";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PrReference {
@@ -28,29 +27,47 @@ impl FromStr for PrReference {
         let number = if let Ok(number) = value.parse() {
             number
         } else {
-            let url = value
-                .strip_prefix(PR_URL_PREFIX)
-                .ok_or_else(|| PR_REFERENCE_ERROR.to_string())?;
-            let url = url.strip_suffix('/').unwrap_or(url);
-            let mut segments = url.split('/');
-            let (Some(host), Some(owner), Some(repository), Some("pull"), Some(number), None) = (
-                segments.next(),
-                segments.next(),
-                segments.next(),
-                segments.next(),
-                segments.next(),
-                segments.next(),
-            ) else {
-                return Err(PR_REFERENCE_ERROR.to_string());
-            };
-            if host.is_empty() || owner.is_empty() || repository.is_empty() {
-                return Err(PR_REFERENCE_ERROR.to_string());
-            }
-            number.parse().map_err(|_| PR_REFERENCE_ERROR.to_string())?
+            parse_pr_url(value).ok_or_else(|| PR_REFERENCE_ERROR.to_string())?
         };
 
         Ok(Self { number })
     }
+}
+
+/// Parse a PR number from a forge URL (GitHub or Gitea).
+///
+/// Supports:
+/// - GitHub: `https://github.com/owner/repo/pull/123`
+/// - Gitea:  `https://gitea.example.com/owner/repo/pulls/123`
+fn parse_pr_url(url: &str) -> Option<u32> {
+    // Strip scheme
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+
+    // Split into host and path
+    let (_host, path) = rest.split_once('/')?;
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let mut segments = path.split('/');
+
+    // Walk segments to find owner/repo/pull(s)/N
+    let owner = segments.next()?;
+    let repo = segments.next()?;
+    let kind = segments.next()?;
+    let number_str = segments.next()?;
+
+    // GitHub uses "pull", Gitea uses "pulls"
+    if kind != "pull" && kind != "pulls" {
+        return None;
+    }
+    // No trailing segments allowed
+    if segments.next().is_some() {
+        return None;
+    }
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    number_str.parse().ok()
 }
 
 /// Abstraction for git operations used in remote detection
@@ -103,8 +120,9 @@ pub fn resolve_pr_ref(
     pr_number: u32,
     custom_branch_name: Option<&str>,
 ) -> Result<PrCheckoutResult> {
+    let repo_root = git::get_repo_root().context("Failed to determine repository root")?;
     let pr_details = spinner::with_spinner(&format!("Fetching PR #{}", pr_number), || {
-        github::get_pr_details(pr_number)
+        forge::get_pr_details(&repo_root, pr_number)
     })
     .with_context(|| format!("Failed to fetch details for PR #{}", pr_number))?;
 
@@ -162,8 +180,9 @@ pub fn resolve_pr_ref_dry_run(
     pr_number: u32,
     custom_branch_name: Option<&str>,
 ) -> Result<PrCheckoutResult> {
+    let repo_root = git::get_repo_root().context("Failed to determine repository root")?;
     let pr_details = spinner::with_spinner(&format!("Fetching PR #{}", pr_number), || {
-        github::get_pr_details(pr_number)
+        forge::get_pr_details(&repo_root, pr_number)
     })
     .with_context(|| format!("Failed to fetch details for PR #{}", pr_number))?;
     println!("PR #{}: {}", pr_number, pr_details.title);
@@ -385,10 +404,49 @@ mod tests {
     }
 
     #[test]
+    fn parses_gitea_pr_url() {
+        assert_eq!(
+            PrReference::from_str("https://gitea.example.com/owner/repo/pulls/42")
+                .unwrap()
+                .number(),
+            42
+        );
+        assert_eq!(
+            PrReference::from_str("https://gitea.example.com/owner/repo/pulls/42/")
+                .unwrap()
+                .number(),
+            42
+        );
+        assert_eq!(
+            PrReference::from_str("http://gitea.local:3000/owner/repo/pulls/7")
+                .unwrap()
+                .number(),
+            7
+        );
+    }
+
+    #[test]
+    fn parses_any_host_pr_url() {
+        // Any host with /pull/N or /pulls/N is accepted
+        assert_eq!(
+            PrReference::from_str("https://example.com/raine/workmux/pull/190")
+                .unwrap()
+                .number(),
+            190
+        );
+        assert_eq!(
+            PrReference::from_str("http://github.com/raine/workmux/pull/190")
+                .unwrap()
+                .number(),
+            190
+        );
+    }
+
+    #[test]
     fn rejects_invalid_pr_references() {
         for value in [
             "not-a-pr",
-            "http://github.com/raine/workmux/pull/190",
+
             "https://github.com/raine/workmux/issues/190",
             "https://github.com/raine/workmux/pull/not-a-number",
             "https://github.com/raine/workmux/pull/190/files",

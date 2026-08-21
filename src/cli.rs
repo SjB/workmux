@@ -1265,7 +1265,7 @@ mod tests {
         };
 
         assert_eq!(err.kind(), ErrorKind::ValueValidation);
-        assert!(err.to_string().contains("full GitHub pull request URL"));
+        assert!(err.to_string().contains("pull request URL"));
     }
 
     #[test]
