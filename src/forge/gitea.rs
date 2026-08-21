@@ -13,7 +13,7 @@ use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
 use tracing::debug;
 
-use crate::github::{BranchSummary, CheckMeta, CheckState, CheckSummary, PrSummary};
+use crate::github::{Author, BranchSummary, CheckMeta, CheckState, CheckSummary, PrDetails, PrSummary, RepositoryOwner};
 
 // ── Gitea API response types ──────────────────────────────────────────
 
@@ -249,6 +249,51 @@ fn gitea_check_meta(statuses: &[GiteaStatusItem]) -> Option<CheckMeta> {
 }
 
 // ── Public API ────────────────────────────────────────────────────────
+
+/// Fetch PR details for a specific PR number from a Gitea repository.
+/// Returns a `PrDetails` compatible with the GitHub-shaped struct used by `workflow::pr`.
+pub fn get_pr_details(repo_root: &Path, pr_number: u32) -> Result<PrDetails> {
+    let (owner, repo, base_url) = get_gitea_repo_context(repo_root)?;
+
+    let url = format!(
+        "{}/api/v1/repos/{}/{}/pulls/{}",
+        base_url, owner, repo, pr_number
+    );
+    let body = curl_get(&url).with_context(|| {
+        format!(
+            "Failed to fetch PR #{} from Gitea at {}",
+            pr_number, base_url
+        )
+    })?;
+
+    let pr: GiteaPullRequest =
+        serde_json::from_str(&body).context("Failed to parse Gitea PR response")?;
+
+    // Map Gitea state to GitHub-style state
+    let state = match pr.state.as_str() {
+        "open" => "OPEN".to_string(),
+        "closed" => "CLOSED".to_string(),
+        other => other.to_uppercase(),
+    };
+
+    let head_owner = pr
+        .head
+        .repo
+        .as_ref()
+        .map(|r| r.owner.login.clone())
+        .unwrap_or_else(|| owner.clone());
+
+    Ok(PrDetails {
+        head_ref_name: pr.head.ref_name,
+        head_repository_owner: RepositoryOwner { login: head_owner },
+        state,
+        is_draft: pr.draft,
+        title: pr.title,
+        author: Author {
+            login: pr.user.login,
+        },
+    })
+}
 
 /// List all PRs for a Gitea repository.
 pub fn list_prs(repo_root: &Path) -> Result<HashMap<String, PrSummary>> {
@@ -695,6 +740,71 @@ mod tests {
             created_at: None,
         }];
         assert!(gitea_check_meta(&statuses).is_none());
+    }
+
+    #[test]
+    fn get_pr_details_json_mapping() {
+        // Verify that a Gitea PR JSON response can be parsed into PrDetails
+        let json = r#"{
+            "number": 42,
+            "title": "Add feature",
+            "state": "open",
+            "draft": false,
+            "head": {
+                "ref": "feature-branch",
+                "repo": {
+                    "owner": { "login": "contributor" },
+                    "full_name": "contributor/repo"
+                }
+            },
+            "user": { "login": "contributor" },
+            "html_url": "https://gitea.example/owner/repo/pulls/42"
+        }"#;
+
+        let pr: GiteaPullRequest = serde_json::from_str(json).unwrap();
+
+        // Simulate the mapping done by get_pr_details
+        let state = match pr.state.as_str() {
+            "open" => "OPEN",
+            "closed" => "CLOSED",
+            other => other,
+        };
+        let head_owner = pr
+            .head
+            .repo
+            .as_ref()
+            .map(|r| r.owner.login.clone())
+            .unwrap_or_else(|| "owner".to_string());
+
+        assert_eq!(state, "OPEN");
+        assert_eq!(pr.head.ref_name, "feature-branch");
+        assert_eq!(head_owner, "contributor");
+        assert_eq!(pr.user.login, "contributor");
+        assert!(!pr.draft);
+    }
+
+    #[test]
+    fn get_pr_details_fork_detection() {
+        // When head.repo.owner differs from repo owner, it's a fork
+        let json = r#"{
+            "number": 10,
+            "title": "Fork PR",
+            "state": "open",
+            "draft": false,
+            "head": {
+                "ref": "fix",
+                "repo": {
+                    "owner": { "login": "forker" },
+                    "full_name": "forker/repo"
+                }
+            },
+            "user": { "login": "forker" },
+            "html_url": "https://gitea.example/owner/repo/pulls/10"
+        }"#;
+
+        let pr: GiteaPullRequest = serde_json::from_str(json).unwrap();
+        let head_owner = pr.head.repo.as_ref().unwrap().owner.login.as_str();
+        assert_ne!(head_owner, "owner"); // fork detected
     }
 
     #[test]
