@@ -842,7 +842,7 @@ fn spawn_github_worker(
             let mut fetched_prs = HashMap::new();
             let mut fetched_checks = HashMap::new();
             for (repo_key, (query_path, branches)) in repo_branches {
-                match crate::github::list_branch_summaries(&query_path, &branches) {
+                match crate::forge::list_branch_summaries(&query_path, &branches) {
                     Ok(summaries) => {
                         let mut prs = HashMap::new();
                         let mut checks = HashMap::new();
