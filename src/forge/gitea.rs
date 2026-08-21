@@ -201,6 +201,17 @@ fn is_leap_year(y: u64) -> bool {
     (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400)
 }
 
+// ── State mapping ─────────────────────────────────────────────────────
+
+/// Map Gitea PR state to GitHub-style uppercase state.
+fn gitea_pr_state(state: &str) -> String {
+    match state {
+        "open" => "OPEN".to_string(),
+        "closed" => "CLOSED".to_string(),
+        other => other.to_uppercase(),
+    }
+}
+
 // ── Check state mapping ───────────────────────────────────────────────
 
 /// Map Gitea combined status state to our CheckState.
@@ -269,12 +280,7 @@ pub fn get_pr_details(repo_root: &Path, pr_number: u32) -> Result<PrDetails> {
     let pr: GiteaPullRequest =
         serde_json::from_str(&body).context("Failed to parse Gitea PR response")?;
 
-    // Map Gitea state to GitHub-style state
-    let state = match pr.state.as_str() {
-        "open" => "OPEN".to_string(),
-        "closed" => "CLOSED".to_string(),
-        other => other.to_uppercase(),
-    };
+    let state = gitea_pr_state(&pr.state);
 
     let head_owner = pr
         .head
@@ -426,11 +432,7 @@ fn list_prs_internal(
                 _ => (None, None),
             };
 
-        let state = match pr.state.as_str() {
-            "open" => "OPEN".to_string(),
-            "closed" => "CLOSED".to_string(),
-            other => other.to_uppercase(),
-        };
+        let state = gitea_pr_state(&pr.state);
 
         map.insert(
             head_ref,
